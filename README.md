@@ -32,6 +32,10 @@ run_web.bat
 # Custom port (e.g., if 8765 is in use) or simulator mode without hardware:
 ./run_web.sh --port 8766
 ./run_web.sh --demo
+
+# Run Python scripts directly (auto-handles Rosetta x86_64 on Apple Silicon):
+./run_python.sh python/examples/01_quick_capture.py
+# (Windows: run_python.bat python\examples\01_quick_capture.py)
 ```
 
 ## Documentation

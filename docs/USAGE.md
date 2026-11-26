@@ -54,13 +54,19 @@ You can also bookmark pre-configured views using URL query parameters:
 ## 3. Python API Reference
 
 ### Running Scripts
-```bash
-# macOS (Apple Silicon — uses Rosetta x86_64 to match libps2000.dylib)
-PYTHONPATH=python arch -x86_64 /usr/bin/python3 python/examples/01_quick_capture.py
+Use the cross-platform `run_python.sh` / `run_python.bat` helper (it sets `PYTHONPATH` and automatically invokes Rosetta `arch -x86_64 /usr/bin/python3` on Apple Silicon macOS so `libps2000.dylib` loads cleanly):
 
-# Linux / Intel macOS / Windows
-PYTHONPATH=python python3 python/examples/01_quick_capture.py
+```bash
+# macOS / Linux
+./run_python.sh python/examples/01_quick_capture.py
+./run_python.sh python/examples/02_signal_generator.py
+./run_python.sh python/examples/03_streaming.py
+
+# Windows
+run_python.bat python\examples\01_quick_capture.py
 ```
+
+*(Note: Python scripts communicate directly with the PicoScope over USB—no web server or port is involved, and PicoScope 7 / `run_web.sh` must be closed first.)*
 
 *(Optional)* Install in editable mode into a Python environment:
 ```bash

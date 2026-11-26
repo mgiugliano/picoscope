@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# C / CMake build artifacts
+c/build/
+c/cmake-build/
+*.o
+*.a
+*.exe
+
+# Captured data outputs
+*.csv
+*.npy
+capture_block.csv

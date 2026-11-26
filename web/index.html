@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PicoScope 2000 Web Oscilloscope</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot" id="statusDot"></span>
+      <strong>PicoScope 2000</strong>
+      <span class="device-badge" id="deviceBadge">Connecting…</span>
+    </div>
+
+    <div class="toolbar">
+      <button id="btnRun" class="btn btn-primary">Run</button>
+      <button id="btnStop" class="btn">Stop</button>
+      <button id="btnSingle" class="btn">Single</button>
+
+      <label class="inline-ctrl">
+        Timebase
+        <select id="selTimebase"></select>
+      </label>
+
+      <label class="inline-ctrl">
+        Samples
+        <select id="selSamples">
+          <option value="512">512</option>
+          <option value="1024">1024</option>
+          <option value="2000" selected>2000</option>
+          <option value="4000">4000</option>
+          <option value="8000">8000</option>
+        </select>
+      </label>
+
+      <button id="btnFFT" class="btn">FFT</button>
+      <button id="btnCursors" class="btn">Cursors</button>
+      <button id="btnRecord" class="btn">Rec (0)</button>
+
+      <div class="export-group">
+        <button id="btnExportCSV" class="btn">CSV</button>
+        <button id="btnExportNPY" class="btn">.NPY</button>
+        <button id="btnExportPNG" class="btn">PNG</button>
+      </div>
+
+      <button id="btnFlash" class="btn" title="Flash PicoScope LED">LED</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="plots">
+      <div class="canvas-wrap" id="scopeWrap">
+        <canvas id="scopeCanvas"></canvas>
+        <div class="overlay-info" id="scopeOverlay">Waiting for frames…</div>
+      </div>
+
+      <div class="canvas-wrap fft-wrap hidden" id="fftWrap">
+        <div class="fft-header">
+          <span>FFT Spectrum</span>
+          <label>Source
+            <select id="fftSource">
+              <option value="A">Ch A</option>
+              <option value="B">Ch B</option>
+            </select>
+          </label>
+          <label>Window
+            <select id="fftWindow">
+              <option value="hann" selected>Hann</option>
+              <option value="hamming">Hamming</option>
+              <option value="rect">Rectangular</option>
+            </select>
+          </label>
+          <label>Scale
+            <select id="fftScale">
+              <option value="dbv" selected>dBV</option>
+              <option value="linear">Linear (V)</option>
+            </select>
+          </label>
+          <span class="fft-peak" id="fftPeak">Peak: —</span>
+        </div>
+        <canvas id="fftCanvas"></canvas>
+      </div>
+
+      <div class="measurements" id="measBar">
+        <div class="meas-group ch-a-text">
+          <strong>Ch A:</strong>
+          <span id="measA">—</span>
+        </div>
+        <div class="meas-group ch-b-text">
+          <strong>Ch B:</strong>
+          <span id="measB">—</span>
+        </div>
+        <div class="meas-group cursor-text hidden" id="measCursors">
+          <strong>Cursors:</strong>
+          <span id="measCursorVal">—</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <!-- Channel A -->
+      <div class="card">
+        <div class="card-header ch-a-text">
+          <label><input type="checkbox" id="chAEnable" checked /> Channel A</label>
+        </div>
+        <div class="grid2">
+          <label>Range
+            <select id="chARange">
+              <option>50mV</option><option>100mV</option><option>200mV</option>
+              <option>500mV</option><option>1V</option><option selected>2V</option>
+              <option>5V</option><option>10V</option><option>20V</option>
+            </select>
+          </label>
+          <label>Coupling
+            <select id="chACoupling">
+              <option value="DC" selected>DC</option>
+              <option value="AC">AC</option>
+            </select>
+          </label>
+        </div>
+        <label class="slider-row">Display Offset <span id="chAOffVal">0.0 div</span>
+          <input type="range" id="chAOffset" min="-3" max="3" step="0.1" value="0" />
+        </label>
+      </div>
+
+      <!-- Channel B -->
+      <div class="card">
+        <div class="card-header ch-b-text">
+          <label><input type="checkbox" id="chBEnable" /> Channel B</label>
+        </div>
+        <div class="grid2">
+          <label>Range
+            <select id="chBRange">
+              <option>50mV</option><option>100mV</option><option>200mV</option>
+              <option>500mV</option><option>1V</option><option selected>2V</option>
+              <option>5V</option><option>10V</option><option>20V</option>
+            </select>
+          </label>
+          <label>Coupling
+            <select id="chBCoupling">
+              <option value="DC" selected>DC</option>
+              <option value="AC">AC</option>
+            </select>
+          </label>
+        </div>
+        <label class="slider-row">Display Offset <span id="chBOffVal">0.0 div</span>
+          <input type="range" id="chBOffset" min="-3" max="3" step="0.1" value="0" />
+        </label>
+      </div>
+
+      <!-- Trigger -->
+      <div class="card">
+        <div class="card-header">Trigger</div>
+        <div class="grid2">
+          <label>Mode
+            <select id="trigMode">
+              <option value="auto" selected>Auto</option>
+              <option value="normal">Normal</option>
+              <option value="single">Single</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label>Source
+            <select id="trigSource">
+              <option value="A" selected>Ch A</option>
+              <option value="B">Ch B</option>
+            </select>
+          </label>
+          <label>Edge
+            <select id="trigDir">
+              <option value="rising" selected>Rising ↑</option>
+              <option value="falling">Falling ↓</option>
+            </select>
+          </label>
+          <label>Threshold (V)
+            <input type="number" id="trigThresh" value="0.0" step="0.05" />
+          </label>
+        </div>
+        <label class="slider-row">Pre-trigger <span id="trigDelayVal">-50%</span>
+          <input type="range" id="trigDelay" min="-95" max="0" step="5" value="-50" />
+        </label>
+      </div>
+
+      <!-- Signal Generator & AWG -->
+      <div class="card">
+        <div class="card-header sg-header">
+          <label><input type="checkbox" id="sgEnable" /> Signal Generator / AWG</label>
+        </div>
+
+        <div class="tabs">
+          <button class="tab active" id="tabBuiltin">Built-in</button>
+          <button class="tab" id="tabAWG">Arbitrary (AWG)</button>
+        </div>
+
+        <div class="grid2">
+          <label>Freq (Hz)
+            <input type="number" id="sgFreq" value="1000" min="0.1" max="100000" step="10" />
+          </label>
+          <label>Amplitude (Vpp)
+            <input type="number" id="sgVpp" value="2.0" min="0" max="4.0" step="0.1" />
+          </label>
+          <label>Offset (V)
+            <input type="number" id="sgOffset" value="0.0" min="-2.0" max="2.0" step="0.1" />
+          </label>
+          <label id="sgWaveWrap">Waveform
+            <select id="sgWave">
+              <option value="sine" selected>Sine</option>
+              <option value="square">Square</option>
+              <option value="triangle">Triangle</option>
+              <option value="rampup">Ramp Up</option>
+              <option value="rampdown">Ramp Down</option>
+              <option value="dc">DC</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="builtinExtras">
+          <label class="check-row"><input type="checkbox" id="sgSweep" /> Frequency Sweep</label>
+          <div class="grid3 hidden" id="sweepFields">
+            <label>Stop Hz <input type="number" id="sgStopFreq" value="5000" step="100" /></label>
+            <label>Step Hz <input type="number" id="sgInc" value="100" step="10" /></label>
+            <label>Dwell s <input type="number" id="sgDwell" value="0.05" step="0.01" /></label>
+          </div>
+          <button id="btnApplyBuiltin" class="btn btn-accent full-width">Apply Signal Generator</button>
+        </div>
+
+        <div id="awgExtras" class="hidden">
+          <label>Preset
+            <select id="awgPreset">
+              <option value="dual">Dual-Tone: sin(x) + 0.5*sin(3*x)</option>
+              <option value="damped">Damped Sine: exp(-x/2)*sin(5*x)</option>
+              <option value="sinc">Sinc Pulse</option>
+              <option value="am">AM Modulated</option>
+              <option value="custom">Custom Formula</option>
+            </select>
+          </label>
+          <label>Formula (x in 0..2π)
+            <input type="text" id="awgFormula" value="(Math.sin(x) + 0.5 * Math.sin(3 * x)) / 1.5" />
+          </label>
+          <canvas id="awgPreview" width="260" height="64"></canvas>
+          <div class="grid2">
+            <button id="btnUploadAWG" class="btn btn-accent">Upload AWG</button>
+            <label class="btn file-btn">Load CSV
+              <input type="file" id="awgFile" accept=".csv,.txt" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

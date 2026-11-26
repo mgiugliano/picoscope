@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "picoscope2000"
+version = "0.1.0"
+description = "Cross-platform Python wrapper and browser oscilloscope for PicoScope 2000 series (2204A/2205A)"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.21"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["picoscope2000*"]

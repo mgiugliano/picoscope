@@ -12,17 +12,24 @@
       <span class="status-dot" id="statusDot"></span>
       <strong>PicoScope 2000</strong>
       <span class="device-badge" id="deviceBadge">Connecting…</span>
+      <span class="adc-badge" id="adcBadge">8-bit ADC</span>
     </div>
 
     <div class="toolbar">
       <button id="btnRun" class="btn btn-primary">Run</button>
       <button id="btnStop" class="btn">Stop</button>
       <button id="btnSingle" class="btn">Single</button>
+      <button id="btnAuto" class="btn btn-accent" title="Auto-set vertical range, trigger, and timebase">Auto</button>
 
       <label class="inline-ctrl">
         Timebase
         <select id="selTimebase"></select>
       </label>
+
+      <div class="tb-slider-wrap" title="Slide to adjust timebase">
+        <input type="range" id="tbSlider" min="0" max="23" step="1" value="10" />
+        <span class="tb-warn hidden" id="tbWarn"></span>
+      </div>
 
       <label class="inline-ctrl">
         Samples
@@ -46,6 +53,7 @@
       </div>
 
       <button id="btnFlash" class="btn" title="Flash PicoScope LED">LED</button>
+      <button id="btnTheme" class="btn" title="Switch Dark / Light theme">☀ Light</button>
     </div>
   </header>
 
@@ -84,17 +92,34 @@
       </div>
 
       <div class="measurements" id="measBar">
-        <div class="meas-group ch-a-text">
-          <strong>Ch A:</strong>
-          <span id="measA">—</span>
+        <div class="meas-row ch-a-text">
+          <span class="meas-ch">Ch A</span>
+          <span class="meas-cell" id="mA_vpp">Vpp: —</span>
+          <span class="meas-cell" id="mA_vrms">Vrms: —</span>
+          <span class="meas-cell" id="mA_vmin">Min: —</span>
+          <span class="meas-cell" id="mA_vmax">Max: —</span>
+          <span class="meas-cell" id="mA_vmean">Mean: —</span>
+          <span class="meas-cell meas-cell-wide" id="mA_freq">Freq: —</span>
+          <span class="meas-cell" id="mA_duty">Duty: —</span>
         </div>
-        <div class="meas-group ch-b-text">
-          <strong>Ch B:</strong>
-          <span id="measB">—</span>
+        <div class="meas-row ch-b-text">
+          <span class="meas-ch">Ch B</span>
+          <span class="meas-cell" id="mB_vpp">Vpp: —</span>
+          <span class="meas-cell" id="mB_vrms">Vrms: —</span>
+          <span class="meas-cell" id="mB_vmin">Min: —</span>
+          <span class="meas-cell" id="mB_vmax">Max: —</span>
+          <span class="meas-cell" id="mB_vmean">Mean: —</span>
+          <span class="meas-cell meas-cell-wide" id="mB_freq">Freq: —</span>
+          <span class="meas-cell" id="mB_duty">Duty: —</span>
         </div>
-        <div class="meas-group cursor-text hidden" id="measCursors">
-          <strong>Cursors:</strong>
-          <span id="measCursorVal">—</span>
+        <div class="meas-row cursor-text hidden" id="measCursors">
+          <span class="meas-ch">Cursors</span>
+          <span class="meas-cell meas-cell-wide" id="mC_dt">Δt: —</span>
+          <span class="meas-cell meas-cell-wide" id="mC_freq">1/Δt: —</span>
+          <span class="meas-cell meas-cell-wide" id="mC_dv">ΔV(A): —</span>
+        </div>
+        <div class="footer-credit">
+          <span>Michele Giugliano · vibe coded with Gemini Neon</span>
         </div>
       </div>
     </section>
@@ -120,6 +145,9 @@
             </select>
           </label>
         </div>
+        <label class="slider-row">Scale (±range) <span id="chARangeVal">±2V</span>
+          <input type="range" id="chARangeSlider" min="0" max="8" step="1" value="5" />
+        </label>
         <label class="slider-row">Display Offset <span id="chAOffVal">0.0 div</span>
           <input type="range" id="chAOffset" min="-3" max="3" step="0.1" value="0" />
         </label>
@@ -145,6 +173,9 @@
             </select>
           </label>
         </div>
+        <label class="slider-row">Scale (±range) <span id="chBRangeVal">±2V</span>
+          <input type="range" id="chBRangeSlider" min="0" max="8" step="1" value="5" />
+        </label>
         <label class="slider-row">Display Offset <span id="chBOffVal">0.0 div</span>
           <input type="range" id="chBOffset" min="-3" max="3" step="0.1" value="0" />
         </label>
@@ -152,7 +183,10 @@
 
       <!-- Trigger -->
       <div class="card">
-        <div class="card-header">Trigger</div>
+        <div class="card-header trig-header">
+          <span>Trigger</span>
+          <button id="btnTrigVis" class="btn btn-sm active" title="Show or hide trigger crosshair on plot">Visible</button>
+        </div>
         <div class="grid2">
           <label>Mode
             <select id="trigMode">
@@ -215,6 +249,10 @@
             </select>
           </label>
         </div>
+
+        <label class="slider-row">Output Amplitude <span id="sgVppVal">2.0 Vpp</span>
+          <input type="range" id="sgVppSlider" min="0" max="4" step="0.05" value="2.0" />
+        </label>
 
         <div id="builtinExtras">
           <label class="check-row"><input type="checkbox" id="sgSweep" /> Frequency Sweep</label>

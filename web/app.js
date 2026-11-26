@@ -2,39 +2,73 @@
   "use strict";
 
   const FRAME_MAGIC = 0x5053324b; // "PS2K"
+  const RANGE_LIST = ["50mV", "100mV", "200mV", "500mV", "1V", "2V", "5V", "10V", "20V"];
   const $ = (id) => document.getElementById(id);
 
   // State
   let ws = null;
   let serverState = null;
-  let lastFrame = null; // { dt, n, chA, chB, rangeA, rangeB, overflow }
+  let lastFrame = null;
   let frameCount = 0;
   let fps = 0;
   let lastFpsTime = performance.now();
 
   let showFFT = false;
   let showCursors = false;
+  let showTriggerOverlay = true;
   let recording = false;
   let recordedFrames = [];
   let awgMode = "builtin";
   let customAwgSamples = null;
+  let theme = localStorage.getItem("ps2k_theme") || "dark";
 
-  // Interactive cursors (normalized 0..1)
   const cursors = { t1: 0.25, t2: 0.75, v1: 0.25, v2: 0.75, dragging: null };
-
-  // Display vertical offsets in divisions
   const displayOffset = { A: 0.0, B: 0.0 };
 
-  // Formatting helpers
+  function applyTheme(t) {
+    theme = t === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("ps2k_theme", theme);
+    $("btnTheme").textContent = theme === "dark" ? "☀ Light" : "🌙 Dark";
+    renderAll();
+    drawAwgPreview();
+  }
+
+  function themeColors() {
+    if (theme === "light") {
+      return {
+        grid: "#e2e8f0",
+        axis: "#94a3b8",
+        chA: "#0284c7",
+        chB: "#d97706",
+        trig: "rgba(22, 163, 74, 0.75)",
+        cursor: "#9333ea",
+      };
+    }
+    return {
+      grid: "#182235",
+      axis: "#2b3b57",
+      chA: "#38bdf8",
+      chB: "#f59e0b",
+      trig: "rgba(34, 197, 94, 0.65)",
+      cursor: "#c084fc",
+    };
+  }
+
   function fmtSI(val, unit) {
     const a = Math.abs(val);
-    if (a === 0) return `0 ${unit}`;
+    if (a === 0) return `0.00 ${unit}`;
     if (a >= 1e6) return `${(val / 1e6).toFixed(2)} M${unit}`;
     if (a >= 1e3) return `${(val / 1e3).toFixed(2)} k${unit}`;
-    if (a >= 1) return `${val.toFixed(3)} ${unit}`;
+    if (a >= 1) return `${val.toFixed(2)} ${unit}`;
     if (a >= 1e-3) return `${(val * 1e3).toFixed(2)} m${unit}`;
     if (a >= 1e-6) return `${(val * 1e6).toFixed(2)} µ${unit}`;
     return `${(val * 1e9).toFixed(1)} n${unit}`;
+  }
+
+  function fmtVoltFixed(v) {
+    const sign = v < 0 ? "-" : "+";
+    return `${sign}${Math.abs(v).toFixed(3)}V`;
   }
 
   function sendCmd(obj) {
@@ -43,7 +77,6 @@
     }
   }
 
-  // WebSocket connection
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -118,36 +151,59 @@
     renderAll();
   }
 
+  function updateTimebaseWarning(tbInfo, numSamples) {
+    const warn = $("tbWarn");
+    if (!tbInfo) {
+      warn.classList.add("hidden");
+      return;
+    }
+    const span = tbInfo.dt_seconds * numSamples;
+    if (span >= 1.0) {
+      warn.textContent = `⚠ Slow capture: ~${span.toFixed(1)} s/frame`;
+      warn.classList.remove("hidden");
+    } else {
+      warn.classList.add("hidden");
+    }
+  }
+
   function syncControlsFromState(st) {
     const info = st.info || {};
     $("deviceBadge").textContent = `${info.variant || "PS2000"} · ${info.batch_and_serial || ""}`;
+    $("adcBadge").textContent = `${info.adc_bits || "8"}-bit ADC`;
     $("btnRun").classList.toggle("active", st.running);
     $("btnStop").classList.toggle("active", !st.running);
 
-    // Populate timebase selector
     const selTb = $("selTimebase");
+    const tbSlider = $("tbSlider");
     if (st.timebases && st.timebases.length > 0) {
-      const prev = selTb.value;
       selTb.innerHTML = "";
-      for (const tb of st.timebases) {
+      let activeIdx = 0;
+      st.timebases.forEach((tb, idx) => {
         const opt = document.createElement("option");
         opt.value = String(tb.timebase);
         const totalSpan = tb.dt_seconds * st.num_samples;
         opt.textContent = `TB ${tb.timebase}: ${fmtSI(tb.sample_rate_hz, "S/s")} (${fmtSI(totalSpan, "s")})`;
         selTb.appendChild(opt);
-      }
+        if (tb.timebase === st.timebase) activeIdx = idx;
+      });
       selTb.value = String(st.timebase);
-      if (!selTb.value && prev) selTb.value = prev;
+      tbSlider.min = "0";
+      tbSlider.max = String(st.timebases.length - 1);
+      tbSlider.value = String(activeIdx);
+      updateTimebaseWarning(st.timebases[activeIdx], st.num_samples);
     }
 
     $("selSamples").value = String(st.num_samples);
-    $("chAEnable").checked = st.channels.A.enabled;
-    $("chARange").value = st.channels.A.range;
-    $("chACoupling").value = st.channels.A.coupling;
 
-    $("chBEnable").checked = st.channels.B.enabled;
-    $("chBRange").value = st.channels.B.range;
-    $("chBCoupling").value = st.channels.B.coupling;
+    ["A", "B"].forEach((ch) => {
+      const cfg = st.channels[ch];
+      $(`ch${ch}Enable`).checked = cfg.enabled;
+      $(`ch${ch}Range`).value = cfg.range;
+      $(`ch${ch}Coupling`).value = cfg.coupling;
+      const rIdx = RANGE_LIST.indexOf(cfg.range);
+      if (rIdx >= 0) $(`ch${ch}RangeSlider`).value = String(rIdx);
+      $(`ch${ch}RangeVal`).textContent = `±${cfg.range}`;
+    });
 
     $("trigMode").value = st.trigger.mode;
     $("trigSource").value = st.trigger.source;
@@ -157,9 +213,11 @@
     $("trigDelayVal").textContent = `${st.trigger.delay}%`;
 
     $("sgEnable").checked = st.siggen.enabled;
+    $("sgVpp").value = st.siggen.vpp;
+    $("sgVppSlider").value = st.siggen.vpp;
+    $("sgVppVal").textContent = `${Number(st.siggen.vpp).toFixed(2)} Vpp`;
   }
 
-  // Measurements
   function measure(arr, dt) {
     if (!arr || arr.length === 0) return null;
     const n = arr.length;
@@ -198,7 +256,6 @@
     return { vmin, vmax, vpp, vmean, vrms, freq, duty };
   }
 
-  // Radix-2 Cooley-Tukey FFT
   function computeFFT(arr, dt, windowType) {
     let N = 1;
     while (N * 2 <= arr.length) N *= 2;
@@ -215,7 +272,6 @@
       winSum += w;
     }
 
-    // Bit-reversal permutation
     for (let i = 1, j = 0; i < N; i++) {
       let bit = N >> 1;
       for (; j & bit; bit >>= 1) j ^= bit;
@@ -263,7 +319,6 @@
     return { mags, df, peakFreq: peakIdx * df, peakMag, nyquist: 0.5 / dt };
   }
 
-  // Canvas rendering
   function resizeCanvas(canvas) {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
@@ -280,10 +335,11 @@
     const canvas = $("scopeCanvas");
     const { w, h, dpr } = resizeCanvas(canvas);
     const ctx = canvas.getContext("2d");
+    const col = themeColors();
     ctx.clearRect(0, 0, w, h);
 
     // Graticule (10 x 8 divisions)
-    ctx.strokeStyle = "#182235";
+    ctx.strokeStyle = col.grid;
     ctx.lineWidth = 1;
     for (let i = 1; i < 10; i++) {
       const x = (i / 10) * w;
@@ -293,8 +349,7 @@
       const y = (j / 8) * h;
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
-    // Center axes
-    ctx.strokeStyle = "#2b3b57";
+    ctx.strokeStyle = col.axis;
     ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke();
 
@@ -318,28 +373,37 @@
       ctx.stroke();
     }
 
-    drawTrace(chA, rangeA, "#38bdf8", displayOffset.A);
-    drawTrace(chB, rangeB, "#f59e0b", displayOffset.B);
+    drawTrace(chA, rangeA, col.chA, displayOffset.A);
+    drawTrace(chB, rangeB, col.chB, displayOffset.B);
 
-    // Trigger markers
-    if (serverState && serverState.trigger.mode !== "none") {
+    // Trigger markers (toggleable)
+    if (showTriggerOverlay && serverState && serverState.trigger.mode !== "none") {
       const src = serverState.trigger.source;
       const rV = src === "A" ? rangeA : rangeB;
       const offD = src === "A" ? displayOffset.A : displayOffset.B;
       const trigY = h / 2 - (offD / 8) * h - (serverState.trigger.threshold / rV) * (h / 2);
       const trigX = (-serverState.trigger.delay / 100) * w;
 
-      ctx.strokeStyle = "rgba(34, 197, 94, 0.55)";
+      ctx.strokeStyle = col.trig;
       ctx.setLineDash([5 * dpr, 5 * dpr]);
-      ctx.lineWidth = 1 * dpr;
+      ctx.lineWidth = 1.2 * dpr;
       ctx.beginPath(); ctx.moveTo(0, trigY); ctx.lineTo(w, trigY); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(trigX, 0); ctx.lineTo(trigX, h); ctx.stroke();
       ctx.setLineDash([]);
+
+      // Small trigger marker triangle on left edge
+      ctx.fillStyle = col.trig;
+      ctx.beginPath();
+      ctx.moveTo(0, trigY - 5 * dpr);
+      ctx.lineTo(9 * dpr, trigY);
+      ctx.lineTo(0, trigY + 5 * dpr);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // Cursors
     if (showCursors) {
-      ctx.strokeStyle = "#c084fc";
+      ctx.strokeStyle = col.cursor;
       ctx.lineWidth = 1.2 * dpr;
       ctx.setLineDash([4 * dpr, 4 * dpr]);
       for (const tx of [cursors.t1, cursors.t2]) {
@@ -355,12 +419,14 @@
       const dtCur = Math.abs(cursors.t2 - cursors.t1) * totalTime;
       const fCur = dtCur > 0 ? 1 / dtCur : 0;
       const dvCur = Math.abs(cursors.v2 - cursors.v1) * (2 * rangeA);
-      $("measCursorVal").textContent =
-        `Δt=${fmtSI(dtCur, "s")}  1/Δt=${fmtSI(fCur, "Hz")}  ΔV(ChA)=${fmtSI(dvCur, "V")}`;
+      $("mC_dt").textContent = `Δt: ${fmtSI(dtCur, "s")}`;
+      $("mC_freq").textContent = `1/Δt: ${fmtSI(fCur, "Hz")}`;
+      $("mC_dv").textContent = `ΔV(A): ${fmtSI(dvCur, "V")}`;
     }
 
+    const bits = (serverState && serverState.info && serverState.info.adc_bits) || "8";
     $("scopeOverlay").textContent =
-      `${fmtSI(1 / dt, "S/s")} · ${n} pts · ${fmtSI(totalTime / 10, "s")}/div · ${fps.toFixed(1)} FPS` +
+      `${fmtSI(1 / dt, "S/s")} · ${n} pts · ${fmtSI(totalTime / 10, "s")}/div · ${bits}-bit · ${fps.toFixed(1)} FPS` +
       (overflow ? " · OVERFLOW!" : "");
   }
 
@@ -369,6 +435,7 @@
     const canvas = $("fftCanvas");
     const { w, h, dpr } = resizeCanvas(canvas);
     const ctx = canvas.getContext("2d");
+    const col = themeColors();
     ctx.clearRect(0, 0, w, h);
 
     const src = $("fftSource").value;
@@ -382,8 +449,7 @@
     const { mags, peakFreq, peakMag, nyquist } = fft;
     const bins = mags.length;
 
-    // Grid
-    ctx.strokeStyle = "#182235";
+    ctx.strokeStyle = col.grid;
     ctx.lineWidth = 1;
     for (let i = 1; i < 10; i++) {
       const x = (i / 10) * w;
@@ -394,7 +460,7 @@
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
     }
 
-    ctx.strokeStyle = src === "A" ? "#38bdf8" : "#f59e0b";
+    ctx.strokeStyle = src === "A" ? col.chA : col.chB;
     ctx.lineWidth = 1.4 * dpr;
     ctx.beginPath();
     const maxLin = Math.max(peakMag * 1.15, 0.05);
@@ -403,7 +469,7 @@
       let norm;
       if (scaleMode === "dbv") {
         const db = 20 * Math.log10(Math.max(mags[k], 1e-6));
-        norm = Math.max(0, Math.min(1, (db + 100) / 110)); // -100 dBV .. +10 dBV
+        norm = Math.max(0, Math.min(1, (db + 100) / 110));
       } else {
         norm = Math.max(0, Math.min(1, mags[k] / maxLin));
       }
@@ -418,14 +484,30 @@
       `Peak: ${fmtSI(peakFreq, "Hz")} (${peakMag.toFixed(3)} V / ${peakDb.toFixed(1)} dBV) · Span 0–${fmtSI(nyquist, "Hz")}`;
   }
 
+  function updateChannelMeas(prefix, s) {
+    if (!s) {
+      $(`${prefix}_vpp`).textContent = "Vpp:  —";
+      $(`${prefix}_vrms`).textContent = "Vrms: —";
+      $(`${prefix}_vmin`).textContent = "Min:  —";
+      $(`${prefix}_vmax`).textContent = "Max:  —";
+      $(`${prefix}_vmean`).textContent = "Mean: —";
+      $(`${prefix}_freq`).textContent = "Freq: —";
+      $(`${prefix}_duty`).textContent = "Duty: —";
+      return;
+    }
+    $(`${prefix}_vpp`).textContent = `Vpp: ${s.vpp.toFixed(3)}V`;
+    $(`${prefix}_vrms`).textContent = `Vrms:${s.vrms.toFixed(3)}V`;
+    $(`${prefix}_vmin`).textContent = `Min:${fmtVoltFixed(s.vmin)}`;
+    $(`${prefix}_vmax`).textContent = `Max:${fmtVoltFixed(s.vmax)}`;
+    $(`${prefix}_vmean`).textContent = `Avg:${fmtVoltFixed(s.vmean)}`;
+    $(`${prefix}_freq`).textContent = `Freq: ${fmtSI(s.freq, "Hz")}`;
+    $(`${prefix}_duty`).textContent = `Duty: ${s.duty.toFixed(1)}%`;
+  }
+
   function renderMeasurements() {
     if (!lastFrame) return;
-    const fmtStats = (s) =>
-      s
-        ? `Vpp=${s.vpp.toFixed(3)}V  Vrms=${s.vrms.toFixed(3)}V  Min=${s.vmin.toFixed(3)}V  Max=${s.vmax.toFixed(3)}V  Mean=${s.vmean.toFixed(3)}V  Freq=${fmtSI(s.freq, "Hz")}  Duty=${s.duty.toFixed(1)}%`
-        : "Disabled";
-    $("measA").textContent = fmtStats(measure(lastFrame.chA, lastFrame.dt));
-    $("measB").textContent = fmtStats(measure(lastFrame.chB, lastFrame.dt));
+    updateChannelMeas("mA", measure(lastFrame.chA, lastFrame.dt));
+    updateChannelMeas("mB", measure(lastFrame.chB, lastFrame.dt));
   }
 
   function renderAll() {
@@ -482,7 +564,6 @@
     downloadBlob(new Blob([rows.join("\n")], { type: "text/csv" }), `picoscope_${Date.now()}.csv`);
   }
 
-  // Export valid NumPy .npy v1.0 float32 2D array: shape (cols, N) with [time, chA?, chB?]
   function exportNPY() {
     if (!lastFrame) return;
     const { dt, n, chA, chB } = lastFrame;
@@ -548,9 +629,10 @@
   function drawAwgPreview() {
     const canvas = $("awgPreview");
     const ctx = canvas.getContext("2d");
+    const col = themeColors();
     const w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "#1e293b";
+    ctx.strokeStyle = col.axis;
     ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
     try {
       const pts = evalAwgFormula(256);
@@ -571,10 +653,25 @@
   $("btnRun").onclick = () => sendCmd({ cmd: "set_run", running: true });
   $("btnStop").onclick = () => sendCmd({ cmd: "set_run", running: false });
   $("btnSingle").onclick = () => sendCmd({ cmd: "single" });
+  $("btnAuto").onclick = () => sendCmd({ cmd: "auto_setup" });
   $("btnFlash").onclick = () => sendCmd({ cmd: "flash_led" });
+  $("btnTheme").onclick = () => applyTheme(theme === "dark" ? "light" : "dark");
 
   $("selTimebase").onchange = () =>
     sendCmd({ cmd: "set_timebase", timebase: Number($("selTimebase").value) });
+  $("tbSlider").oninput = () => {
+    if (!serverState || !serverState.timebases) return;
+    const tbInfo = serverState.timebases[Number($("tbSlider").value)];
+    if (tbInfo) {
+      $("selTimebase").value = String(tbInfo.timebase);
+      updateTimebaseWarning(tbInfo, Number($("selSamples").value));
+    }
+  };
+  $("tbSlider").onchange = () => {
+    if (!serverState || !serverState.timebases) return;
+    const tbInfo = serverState.timebases[Number($("tbSlider").value)];
+    if (tbInfo) sendCmd({ cmd: "set_timebase", timebase: tbInfo.timebase });
+  };
   $("selSamples").onchange = () =>
     sendCmd({ cmd: "set_timebase", num_samples: Number($("selSamples").value) });
 
@@ -592,6 +689,13 @@
     showCursors = !showCursors;
     $("btnCursors").classList.toggle("active", showCursors);
     $("measCursors").classList.toggle("hidden", !showCursors);
+    renderScope();
+  };
+
+  $("btnTrigVis").onclick = () => {
+    showTriggerOverlay = !showTriggerOverlay;
+    $("btnTrigVis").classList.toggle("active", showTriggerOverlay);
+    $("btnTrigVis").textContent = showTriggerOverlay ? "Visible" : "Hidden";
     renderScope();
   };
 
@@ -632,7 +736,19 @@
   }
   ["A", "B"].forEach((ch) => {
     $(`ch${ch}Enable`).onchange = () => pushChannel(ch);
-    $(`ch${ch}Range`).onchange = () => pushChannel(ch);
+    $(`ch${ch}Range`).onchange = () => {
+      const r = $(`ch${ch}Range`).value;
+      const idx = RANGE_LIST.indexOf(r);
+      if (idx >= 0) $(`ch${ch}RangeSlider`).value = String(idx);
+      $(`ch${ch}RangeVal`).textContent = `±${r}`;
+      pushChannel(ch);
+    };
+    $(`ch${ch}RangeSlider`).oninput = () => {
+      const r = RANGE_LIST[Number($(`ch${ch}RangeSlider`).value)] || "2V";
+      $(`ch${ch}Range`).value = r;
+      $(`ch${ch}RangeVal`).textContent = `±${r}`;
+    };
+    $(`ch${ch}RangeSlider`).onchange = () => pushChannel(ch);
     $(`ch${ch}Coupling`).onchange = () => pushChannel(ch);
     $(`ch${ch}Offset`).oninput = () => {
       displayOffset[ch] = Number($(`ch${ch}Offset`).value);
@@ -713,6 +829,26 @@
     }
   }
 
+  $("sgVpp").onchange = () => {
+    $("sgVppSlider").value = $("sgVpp").value;
+    $("sgVppVal").textContent = `${Number($("sgVpp").value).toFixed(2)} Vpp`;
+    if ($("sgEnable").checked) {
+      if (awgMode === "arbitrary") pushArbitrarySiggen();
+      else pushBuiltinSiggen();
+    }
+  };
+  $("sgVppSlider").oninput = () => {
+    const v = Number($("sgVppSlider").value);
+    $("sgVpp").value = v.toFixed(2);
+    $("sgVppVal").textContent = `${v.toFixed(2)} Vpp`;
+  };
+  $("sgVppSlider").onchange = () => {
+    if ($("sgEnable").checked) {
+      if (awgMode === "arbitrary") pushArbitrarySiggen();
+      else pushBuiltinSiggen();
+    }
+  };
+
   $("sgEnable").onchange = () => {
     if (awgMode === "arbitrary") pushArbitrarySiggen();
     else pushBuiltinSiggen();
@@ -757,7 +893,7 @@
   };
 
   window.addEventListener("resize", renderAll);
-  drawAwgPreview();
+  applyTheme(theme);
   const params = new URLSearchParams(location.search);
   if (params.get("fft") === "1") $("btnFFT").click();
   if (params.get("cursors") === "1") $("btnCursors").click();

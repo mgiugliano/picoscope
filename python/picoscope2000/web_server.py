@@ -21,7 +21,7 @@ import webbrowser
 from typing import Any, Dict, List, Optional, Set
 
 from .driver import RANGE_BY_NAME, RANGE_VOLTS, Channel, Coupling, Range, SweepType, TriggerDirection, WaveType
-from .scope import PicoScope2000
+from .scope import PicoScope2000, measure_waveform
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 FRAME_MAGIC = 0x5053324B  # "PS2K"
@@ -142,6 +142,7 @@ class ScopeController:
                 "usb_version": "2.0",
                 "hardware_version": "17",
                 "cal_date": "Demo",
+                "adc_bits": "8",
             }
             self.timebases = [
                 {"timebase": tb, "dt_seconds": (2 ** tb) * 10e-9, "sample_rate_hz": 1.0 / ((2 ** tb) * 10e-9), "max_samples": 8000}
@@ -152,6 +153,8 @@ class ScopeController:
         self.scope = PicoScope2000(use_numpy=False)
         self.scope.open()
         self.info = self.scope.get_info()
+        # PS2000 family (2204A/2205A/2202/2203/2204/2205) uses an 8-bit ADC
+        self.info["adc_bits"] = "8"
         self._apply_channels_locked()
         self._apply_trigger_locked()
         self.timebases = self.scope.list_timebases(self.num_samples)
@@ -255,6 +258,9 @@ class ScopeController:
                 if not self.demo and self.scope is not None:
                     self.scope.flash_led()
 
+            elif cmd == "auto_setup":
+                self._auto_setup_locked()
+
             elif cmd == "set_siggen":
                 enabled = bool(msg.get("enabled", self.siggen["enabled"]))
                 mode = msg.get("mode", self.siggen["mode"])
@@ -306,6 +312,112 @@ class ScopeController:
                             )
 
         return self.get_state_dict()
+
+    def _auto_setup_locked(self) -> None:
+        """Automatically optimize vertical ranges, trigger threshold, and timebase."""
+        ordered_ranges = [
+            ("50mV", 0.05), ("100mV", 0.1), ("200mV", 0.2), ("500mV", 0.5),
+            ("1V", 1.0), ("2V", 2.0), ("5V", 5.0), ("10V", 10.0), ("20V", 20.0),
+        ]
+        if self.demo or self.scope is None:
+            amp = 0.5 * float(self.siggen["vpp"]) if self.siggen["enabled"] else 1.0
+            peak = abs(float(self.siggen["offset"])) + amp
+            chosen = "20V"
+            for name, volts in ordered_ranges:
+                if volts >= peak * 1.25:
+                    chosen = name
+                    break
+            self.channels["A"]["range"] = chosen
+            self.trigger["mode"] = "auto"
+            self.trigger["source"] = "A"
+            self.trigger["threshold"] = round(float(self.siggen["offset"]) if self.siggen["enabled"] else 0.0, 3)
+            self.timebase = 9
+            return
+
+        # 1. Start at wide range (+/- 10V) and untriggered to measure true peak voltages safely
+        active = [ch for ch in ("A", "B") if self.channels[ch]["enabled"]]
+        if not active:
+            self.channels["A"]["enabled"] = True
+            active = ["A"]
+
+        for ch in active:
+            self.channels[ch]["range"] = "10V"
+        self._apply_channels_locked()
+        self.scope.disable_trigger()
+
+        # Probe at medium timebase (~10 us/sample -> ~20 ms window)
+        probe_tb = min(10, self.timebases[-1]["timebase"]) if self.timebases else 10
+        blk = self.scope.capture_block(timebase=probe_tb, num_samples=2000, timeout_s=1.0)
+
+        # Pick tightest non-clipping range for each enabled channel
+        for ch in active:
+            samples = blk.ch_a if ch == "A" else blk.ch_b
+            if not samples:
+                continue
+            peak = max(abs(min(samples)), abs(max(samples)))
+            chosen = "20V"
+            for name, volts in ordered_ranges:
+                if volts >= max(peak * 1.25, 0.03):
+                    chosen = name
+                    break
+            self.channels[ch]["range"] = chosen
+
+        self._apply_channels_locked()
+
+        # 2. Re-capture at refined range to get accurate midpoint & frequency
+        blk2 = self.scope.capture_block(timebase=probe_tb, num_samples=2000, timeout_s=1.0)
+        primary = active[0]
+        prim_samples = blk2.ch_a if primary == "A" else blk2.ch_b
+        if prim_samples:
+            st = measure_waveform(prim_samples, blk2.dt_seconds)
+            # If signal is too fast for probe_tb (freq == 0 or near Nyquist), try faster timebase
+            if st.freq_hz <= 0.0 or st.freq_hz > 0.15 / blk2.dt_seconds:
+                fast_tb = max(2, probe_tb - 5)
+                try:
+                    blk_fast = self.scope.capture_block(timebase=fast_tb, num_samples=2000, timeout_s=1.0)
+                    s_fast = blk_fast.ch_a if primary == "A" else blk_fast.ch_b
+                    if s_fast:
+                        st_fast = measure_waveform(s_fast, blk_fast.dt_seconds)
+                        if st_fast.freq_hz > 0:
+                            st = st_fast
+                except Exception:
+                    pass
+            # If signal is very slow (< 100 Hz), try slower timebase
+            elif st.freq_hz < 100.0 and probe_tb + 3 < len(self.timebases):
+                try:
+                    blk_slow = self.scope.capture_block(timebase=probe_tb + 3, num_samples=2000, timeout_s=1.5)
+                    s_slow = blk_slow.ch_a if primary == "A" else blk_slow.ch_b
+                    if s_slow:
+                        st_slow = measure_waveform(s_slow, blk_slow.dt_seconds)
+                        if st_slow.freq_hz > 0:
+                            st = st_slow
+                except Exception:
+                    pass
+
+            # Set trigger to waveform midpoint
+            mid = 0.5 * (st.vmin + st.vmax)
+            self.trigger["mode"] = "auto"
+            self.trigger["source"] = primary
+            self.trigger["direction"] = "rising"
+            self.trigger["threshold"] = round(mid, 3)
+            self.trigger["delay"] = -50.0
+
+            # Pick timebase showing ~5 cycles across num_samples
+            if st.freq_hz > 0.5 and self.timebases:
+                target_span = 5.0 / st.freq_hz
+                best_tb = self.timebase
+                best_err = float("inf")
+                for tb_info in self.timebases:
+                    span = tb_info["dt_seconds"] * self.num_samples
+                    if span <= 0:
+                        continue
+                    err = abs(math.log(span / target_span))
+                    if err < best_err:
+                        best_err = err
+                        best_tb = tb_info["timebase"]
+                self.timebase = best_tb
+
+        self._apply_trigger_locked()
 
     def capture_frame_bytes(self) -> Optional[bytes]:
         with self.lock:

@@ -115,6 +115,7 @@ def _candidate_paths():
     if env_path:
         yield env_path
 
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     system = platform.system()
     if system == "Darwin":
         candidates = [
@@ -122,6 +123,7 @@ def _candidate_paths():
             "/Applications/PicoScope 7 T&M.app/Contents/MonoBundle/libps2000.dylib",
             "/Applications/PicoScope 6.app/Contents/Resources/lib/libps2000.dylib",
             "/Library/Frameworks/PicoSDK.framework/Libraries/libps2000/libps2000.dylib",
+            os.path.join(repo_root, "drivers", "macos", "libps2000.dylib"),
             "/usr/local/lib/libps2000.dylib",
             "/opt/homebrew/lib/libps2000.dylib",
         ]
@@ -133,11 +135,13 @@ def _candidate_paths():
             os.path.join(prog, "Pico Technology", "PicoScope 7 T&M Stable", "ps2000.dll"),
             os.path.join(prog, "Pico Technology", "PicoScope 7 T&M Early Access", "ps2000.dll"),
             os.path.join(prog86, "Pico Technology", "SDK", "lib", "ps2000.dll"),
+            os.path.join(repo_root, "drivers", "windows", "ps2000.dll"),
             "ps2000.dll",
         ]
     else:
         candidates = [
             "/opt/picoscope/lib/libps2000.so",
+            os.path.join(repo_root, "drivers", "linux", "libps2000.so"),
             "/usr/local/lib/libps2000.so",
             "/usr/lib/libps2000.so",
             "libps2000.so",

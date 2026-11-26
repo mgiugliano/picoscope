@@ -17,6 +17,9 @@ c/cmake-build/
 *.a
 *.exe
 
+# Local archival backup of proprietary Pico Technology drivers (never pushed)
+drivers/
+
 # Captured data outputs
 *.csv
 *.npy
